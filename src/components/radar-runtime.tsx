@@ -171,18 +171,26 @@ export function RadarRuntime() {
       return;
     }
     let cancelled = false;
-    void requestWakeLock().then((lock) => {
-      if (cancelled) {
-        void lock?.release();
-        return;
-      }
-      lockRef.current = lock;
-    });
+    void requestWakeLock()
+      .then((lock) => {
+        if (cancelled) {
+          void lock?.release();
+          return;
+        }
+        lockRef.current = lock;
+      })
+      .catch(() => {});
     const onVis = () => {
       if (document.visibilityState === "visible" && keepAwake && scanning) {
-        void requestWakeLock().then((lock) => {
-          lockRef.current = lock;
-        });
+        void requestWakeLock()
+          .then((lock) => {
+            if (cancelled) {
+              void lock?.release();
+              return;
+            }
+            lockRef.current = lock;
+          })
+          .catch(() => {});
       }
     };
     document.addEventListener("visibilitychange", onVis);

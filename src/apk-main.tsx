@@ -41,9 +41,19 @@ window.Capacitor = {
       get: (opts) =>
         new Promise((resolve, reject) => {
           const id = `r${Math.random().toString(36).slice(2)}`;
+          const timer = window.setTimeout(() => {
+            delete window.__packRadarHttpPending?.[id];
+            reject(new Error("native http timeout"));
+          }, 9000);
           window.__packRadarHttpPending![id] = {
-            resolve: (v) => resolve(v as { status: number; data: string }),
-            reject,
+            resolve: (v) => {
+              window.clearTimeout(timer);
+              resolve(v as { status: number; data: string });
+            },
+            reject: (e) => {
+              window.clearTimeout(timer);
+              reject(e);
+            },
           };
           window.PackRadarNative?.get(id, opts.url);
         }),

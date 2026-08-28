@@ -28,12 +28,30 @@ export function appPublicOrigin(): string {
   return "https://packradarv2.vercel.app";
 }
 
+const ALLOWED_RETURN_ORIGINS = new Set([
+  "https://packradarv2.vercel.app",
+  "https://packradar.vercel.app",
+]);
+
+function originAllowed(origin: string): boolean {
+  if (ALLOWED_RETURN_ORIGINS.has(origin) || origin === appPublicOrigin()) return true;
+  try {
+    const host = new URL(origin).hostname;
+    return (
+      host.endsWith(".vercel.app") &&
+      /packradar|polar-earth-field-flame/.test(host)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function safeReturnOrigin(fromClient: string | undefined): string {
   if (!fromClient) return appPublicOrigin();
   try {
     const url = new URL(fromClient);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return appPublicOrigin();
-    return url.origin;
+    if (url.protocol !== "https:") return appPublicOrigin();
+    return originAllowed(url.origin) ? url.origin : appPublicOrigin();
   } catch {
     return appPublicOrigin();
   }

@@ -620,7 +620,8 @@ export async function runScan(opts: { force?: boolean } = {}): Promise<ScanResul
   }
 
   const started = Date.now();
-  const shouldProbe = opts.force || Date.now() - lastProbeAt > PROBE_EVERY_MS;
+  try {
+    const shouldProbe = opts.force || Date.now() - lastProbeAt > PROBE_EVERY_MS;
 
   const liveTask = Promise.all([
     scanNowInStock(),
@@ -696,4 +697,13 @@ export async function runScan(opts: { force?: boolean } = {}): Promise<ScanResul
   };
   cache = { at: Date.now(), result };
   return result;
+  } catch {
+    if (cache) return cache.result;
+    return {
+      scannedAt: Date.now(),
+      durationMs: Date.now() - started,
+      listings: [],
+      sources: [],
+    };
+  }
 }
