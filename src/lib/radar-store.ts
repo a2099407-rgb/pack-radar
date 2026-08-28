@@ -5,6 +5,7 @@ import {
   CATALOG_BY_ID,
   DEFAULT_WATCH_IDS,
   RETAILER_BY_ID,
+  catalogSets,
   isAtRetail,
   isVintageListing,
   mergeCatalog,
@@ -16,7 +17,9 @@ import { runDeviceScan, mergeDeviceScan } from "@/lib/device-scan";
 import { fireNotification, playAlertTone, vibratePattern } from "@/lib/notify";
 import type { Listing, ScanResult, SourceReport } from "@/lib/scan-types";
 import { formatGbp } from "@/lib/utils";
-import { FREE_WATCH_LIMIT, isProPlan, minIntervalSec, type PlanId } from "@/lib/billing";
+import { FREE_WATCH_LIMIT, isProPlan, minIntervalSec, watchLimit, type PlanId } from "@/lib/billing";
+
+export const DEFAULT_WATCH_SETS = [...new Set(CATALOG.map((p) => p.set))];
 
 export type AlertItem = {
   id: string;
@@ -56,6 +59,7 @@ type RadarState = {
   error: string | null;
   plan: PlanId;
   renewsAt: number | null;
+  cancelAt: number | null;
   pushEnabled: boolean;
   paywall: boolean;
   signedIn: boolean;
@@ -64,12 +68,15 @@ type RadarState = {
   setHydrated: () => void;
   toggleWatch: (id: string) => { ok: boolean; reason?: "limit" };
   toggleSetWatch: (setName: string) => { ok: boolean; reason?: "limit" };
+  watchAllSets: () => void;
   setSettings: (patch: Partial<RadarSettings>) => void;
   runScan: (force?: boolean) => Promise<void>;
   applyAccount: (input: {
     plan: PlanId;
     renewsAt: number | null;
+    cancelAt?: number | null;
     watchIds?: string[];
+    watchSets?: string[];
     pushEnabled?: boolean;
     signedIn?: boolean;
     creator?: boolean;
@@ -77,6 +84,7 @@ type RadarState = {
   setDiscovered: (items: CatalogProduct[]) => void;
   setPaywall: (open: boolean) => void;
   addAlerts: (items: AlertItem[]) => void;
+  clearAlerts: () => void;
 };
 
 const defaultSettings: RadarSettings = {
@@ -99,6 +107,10 @@ const noopStorage = {
   setItem: () => {},
   removeItem: () => {},
 };
+
+function defaultWatchSets(): string[] {
+  return catalogSets().map((s) => s.name);
+}
 
 function listingKey(listing: Listing): string {
   return listing.productId ? `${listing.storeId}:${listing.productId}` : listing.id;
@@ -123,6 +135,7 @@ function processScan(
 ): { nextStatus: RadarState["lastStatus"]; newAlerts: AlertItem[] } {
   const nextStatus: RadarState["lastStatus"] = { ...lastStatus };
   const newAlerts: AlertItem[] = [];
+  const isColdStart = Object.keys(lastStatus).length === 0;
   for (const listing of result.listings) {
     const key = listingKey(listing);
     const prev = lastStatus[key];
@@ -133,7 +146,7 @@ function processScan(
       (product != null && watchSets.includes(product.set));
     if (!watched) continue;
     if (prev === "in") continue;
-    if (prev == null && listing.status === "in") continue;
+    if (isColdStart && prev == null && listing.status === "in") continue;
     if (listing.status === "in" && shouldAlert(listing, settings.strictRetail, discovered)) {
       const productName =
         (listing.productId && productById(listing.productId, discovered)?.name) || listing.title;
@@ -141,7 +154,7 @@ function processScan(
       const priceLabel = listing.pricePence
         ? `${formatGbp(listing.pricePence)}${listing.atRetail ? " · retail" : ""}`
         : "Retail channel";
-      const alert: AlertItem = {
+      newAlerts.push({
         id: `${key}:${result.scannedAt}`,
         listingId: listing.id,
         productName,
@@ -150,11 +163,8 @@ function processScan(
         url: listing.url,
         at: result.scannedAt,
         atRetail: listing.atRetail,
-      };
-      newAlerts.push(alert);
-      if (settings.notify) {
-        fireNotification(`${productName} in stock`, `${storeName} · ${priceLabel}`, listing.url);
-      }
+      });
+      if (settings.notify) fireNotification(`${productName} in stock`, `${storeName} · ${priceLabel}`, listing.url);
       if (settings.sound) playAlertTone();
       if (settings.vibrate) vibratePattern();
     }
@@ -167,7 +177,7 @@ export const useRadar = create<RadarState>()(
     (set, get) => ({
       hydrated: false,
       watchIds: DEFAULT_WATCH_IDS,
-      watchSets: [],
+      watchSets: DEFAULT_WATCH_SETS,
       settings: defaultSettings,
       alerts: [],
       lastStatus: {},
@@ -176,6 +186,7 @@ export const useRadar = create<RadarState>()(
       error: null,
       plan: "free",
       renewsAt: null,
+      cancelAt: null,
       pushEnabled: false,
       paywall: false,
       signedIn: false,
@@ -184,6 +195,7 @@ export const useRadar = create<RadarState>()(
       setHydrated: () => set({ hydrated: true }),
       setPaywall: (open) => set({ paywall: open }),
       setDiscovered: (items) => set({ discovered: items }),
+      watchAllSets: () => set({ watchSets: DEFAULT_WATCH_SETS }),
       addAlerts: (items) =>
         set((s) => {
           const have = new Set(s.alerts.map((a) => a.id));
@@ -191,6 +203,7 @@ export const useRadar = create<RadarState>()(
           if (fresh.length === 0) return s;
           return { alerts: [...fresh, ...s.alerts].slice(0, 80) };
         }),
+      clearAlerts: () => set({ alerts: [] }),
       applyAccount: (input) =>
         set((s) => {
           const pro = isProPlan(input.plan, input.renewsAt);
@@ -203,12 +216,15 @@ export const useRadar = create<RadarState>()(
               : s.watchIds.length > FREE_WATCH_LIMIT && plan !== "pro"
                 ? s.watchIds.slice(0, FREE_WATCH_LIMIT)
                 : s.watchIds;
+          const watchSets = input.watchSets ?? s.watchSets;
           const intervalSec =
             plan !== "pro" && s.settings.intervalSec < 60 ? 60 : s.settings.intervalSec;
           return {
             plan,
             renewsAt: input.renewsAt,
+            cancelAt: input.cancelAt === undefined ? s.cancelAt : input.cancelAt,
             watchIds,
+            watchSets,
             pushEnabled: input.pushEnabled ?? s.pushEnabled,
             signedIn: input.signedIn ?? true,
             creator: input.creator ?? (plan === "pro" ? s.creator : false),
@@ -221,8 +237,8 @@ export const useRadar = create<RadarState>()(
           set({ watchIds: s.watchIds.filter((x) => x !== id) });
           return { ok: true as const };
         }
-        const used = s.watchIds.length + s.watchSets.length;
-        const limit = s.plan === "pro" ? 200 : FREE_WATCH_LIMIT;
+        const used = s.watchIds.length;
+        const limit = watchLimit(s.plan === "pro");
         if (used >= limit) {
           set({ paywall: true });
           return { ok: false as const, reason: "limit" as const };
@@ -235,12 +251,6 @@ export const useRadar = create<RadarState>()(
         if (s.watchSets.includes(setName)) {
           set({ watchSets: s.watchSets.filter((x) => x !== setName) });
           return { ok: true as const };
-        }
-        const used = s.watchIds.length + s.watchSets.length;
-        const limit = s.plan === "pro" ? 200 : FREE_WATCH_LIMIT;
-        if (used >= limit) {
-          set({ paywall: true });
-          return { ok: false as const, reason: "limit" as const };
         }
         set({ watchSets: [...s.watchSets, setName] });
         return { ok: true as const };
@@ -262,12 +272,7 @@ export const useRadar = create<RadarState>()(
           try {
             server = await scanStores({ data: { force } });
           } catch {
-            server = {
-              scannedAt: Date.now(),
-              durationMs: 0,
-              listings: [],
-              sources: [],
-            };
+            server = { scannedAt: Date.now(), durationMs: 0, listings: [], sources: [] };
           }
           const first = processScan(server, lastStatus, watchIds, watchSets, settings, discovered);
           set({
@@ -275,7 +280,10 @@ export const useRadar = create<RadarState>()(
             lastStatus: first.nextStatus,
             alerts: [...first.newAlerts, ...alerts].slice(0, 80),
           });
-          if ((settings.deviceScan ?? true) && typeof window !== "undefined") {
+          const nativeApk =
+            typeof window !== "undefined" &&
+            Boolean((window as Window & { PACK_RADAR_APK?: boolean }).PACK_RADAR_APK);
+          if ((settings.deviceScan ?? true) && typeof window !== "undefined" && !nativeApk) {
             try {
               const device = await Promise.race([
                 runDeviceScan(discovered),
@@ -284,14 +292,7 @@ export const useRadar = create<RadarState>()(
               if (device) {
                 const merged = mergeDeviceScan(server.listings, server.sources, device);
                 const combined = { ...server, listings: merged.listings, sources: merged.sources };
-                const again = processScan(
-                  combined,
-                  get().lastStatus,
-                  watchIds,
-                  watchSets,
-                  settings,
-                  discovered,
-                );
+                const again = processScan(combined, get().lastStatus, watchIds, watchSets, settings, discovered);
                 set({
                   result: combined,
                   lastStatus: again.nextStatus,
@@ -322,7 +323,7 @@ export const useRadar = create<RadarState>()(
         return {
           ...current,
           ...p,
-          watchSets: p.watchSets ?? [],
+          watchSets: p.watchSets && p.watchSets.length > 0 ? p.watchSets : DEFAULT_WATCH_SETS,
           settings: { ...current.settings, ...p.settings },
         };
       },
@@ -337,10 +338,7 @@ export const useRadar = create<RadarState>()(
   ),
 );
 
-export function listingsForProduct(
-  listings: Listing[] | undefined,
-  productId: string,
-): Listing[] {
+export function listingsForProduct(listings: Listing[] | undefined, productId: string): Listing[] {
   if (!listings) return [];
   return listings.filter((l) => l.productId === productId);
 }
