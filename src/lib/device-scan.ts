@@ -299,9 +299,23 @@ export function mergeDeviceScan(
   const byId = new Map<string, Listing>();
   const rank = (status: Listing["status"]) =>
     status === "in" ? 3 : status === "preorder" ? 2 : status === "out" ? 1 : 0;
+  // Same scan cycle: keep the stronger stock signal. On a true tie, keep the
+  // phone/native row (iterated last) — it is the same moment as the server
+  // pass, not a WAF bypass, just "this device just looked".
   for (const listing of [...serverListings, ...device.listings]) {
     const prev = byId.get(listing.id);
-    if (!prev || rank(listing.status) >= rank(prev.status)) byId.set(listing.id, listing);
+    if (!prev) {
+      byId.set(listing.id, listing);
+      continue;
+    }
+    const delta = rank(listing.status) - rank(prev.status);
+    if (delta > 0) {
+      byId.set(listing.id, listing);
+      continue;
+    }
+    if (delta === 0 && prev.pricePence == null && listing.pricePence != null) {
+      byId.set(listing.id, listing);
+    }
   }
   return { listings: [...byId.values()], sources };
 }
